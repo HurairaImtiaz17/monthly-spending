@@ -172,6 +172,17 @@
     .report-empty { padding: 12px 0; color: var(--muted); font-size: 12px; }
     .dialog-foot { display: flex; justify-content: space-between; gap: 10px; padding: 13px 24px; border-top: 1px solid var(--line); }
     .dialog-actions { display: flex; gap: 8px; }
+    .delete-summary { display: flex; align-items: center; gap: 14px; padding: 15px; border: 1px solid var(--line); border-radius: 6px; background: #fafaf6; }
+    .delete-emblem { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--red); background: #fae9e4; }
+    .delete-emblem svg { width: 19px; height: 19px; }
+    .delete-copy { min-width: 0; flex: 1; }
+    .delete-copy strong { display: block; overflow-wrap: anywhere; font-size: 14px; }
+    .delete-copy span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .delete-amount { flex: 0 0 auto; font-size: 14px; font-weight: 750; font-variant-numeric: tabular-nums; }
+    .delete-warning { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .button-delete { border-color: var(--red); color: white; background: var(--red); }
+    .button-delete:hover { border-color: #963b2e; color: white; background: #963b2e; }
+    .delete-footnote { align-self: center; color: var(--muted); font-size: 11px; }
     .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
     @media (max-width: 760px) {
       .shell { padding: 21px 18px 36px; }
@@ -217,6 +228,10 @@
       .dialog-body { padding-right: 16px; padding-left: 16px; }
       .dialog-foot { align-items: end; }
       .dialog-actions { flex-wrap: wrap; justify-content: end; }
+      .delete-summary { align-items: start; gap: 10px; padding: 12px; }
+      .delete-emblem { width: 36px; height: 36px; }
+      .delete-amount { align-self: center; font-size: 12px; }
+      .delete-footnote { display: none; }
     }
     @media print {
       body { min-width: 0; background: white; }
@@ -322,6 +337,14 @@
     <div class="dialog-body" id="reportContent"></div>
     <div class="dialog-foot"><span class="eyebrow">Monthly spending</span><div class="dialog-actions"><button class="button" id="printReport" type="button"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 8V4h10v4M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2M7 14h10v6H7z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Print</button><button class="button button-primary" id="downloadReport" type="button"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 16v4h14v-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Download CSV</button></div></div>
   </dialog>
+  <dialog id="deleteDialog" aria-labelledby="deleteTitle" aria-describedby="deleteWarning">
+    <div class="dialog-head"><div><h2 id="deleteTitle">Delete this expense?</h2><p>This action can’t be undone.</p></div><button class="icon-button" id="closeDelete" type="button" aria-label="Keep expense"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button></div>
+    <div class="dialog-body">
+      <div class="delete-summary"><span class="delete-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div class="delete-copy"><strong id="deleteExpenseName"></strong><span id="deleteExpenseDetails"></span></div><span class="delete-amount" id="deleteExpenseAmount"></span></div>
+      <p class="delete-warning" id="deleteWarning">This expense will be removed from your ledger and synced to your other devices.</p>
+    </div>
+    <div class="dialog-foot"><span class="delete-footnote">This change can’t be undone.</span><div class="dialog-actions"><button class="button" id="keepExpense" type="button">Keep expense</button><button class="button button-delete" id="confirmDelete" type="button">Delete expense</button></div></div>
+  </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -350,6 +373,7 @@
       let lastCloudExpenses = new Map();
       let lastCloudSettings = null;
       let editId = null;
+      let pendingDeleteId = null;
       let toastTimer;
 
       function currentMonthString(date = new Date()) {
@@ -821,6 +845,27 @@
         expenseAmount.focus({ preventScroll: true });
       }
 
+      function openDeleteConfirmation(item) {
+        pendingDeleteId = item.id;
+        byId("deleteExpenseName").textContent = item.note || item.category;
+        byId("deleteExpenseDetails").textContent = `${item.category} · ${displayDate(item.date, { year: "numeric", month: "short", day: "numeric" })}`;
+        byId("deleteExpenseAmount").textContent = formatMoney(item.amount);
+        byId("deleteDialog").showModal();
+      }
+
+      function confirmDeleteExpense() {
+        const item = state.expenses.find((expense) => expense.id === pendingDeleteId);
+        if (!item) {
+          byId("deleteDialog").close();
+          return;
+        }
+        state.expenses = state.expenses.filter((expense) => expense.id !== item.id);
+        saveState();
+        render();
+        byId("deleteDialog").close();
+        showToast("Expense deleted.");
+      }
+
       function expenseFromForm() {
         const date = expenseDate.value;
         const amount = Number(expenseAmount.value);
@@ -979,12 +1024,7 @@
           const item = state.expenses.find((expense) => expense.id === button.dataset.id);
           if (!item) return;
           if (button.dataset.action === "edit") setEdit(item);
-          if (button.dataset.action === "delete" && window.confirm(`Delete “${item.note || item.category}” for ${formatMoney(item.amount)}? This cannot be undone.`)) {
-            state.expenses = state.expenses.filter((expense) => expense.id !== item.id);
-            saveState();
-            render();
-            showToast("Expense deleted.");
-          }
+          if (button.dataset.action === "delete") openDeleteConfirmation(item);
         });
 
         byId("saveRate").addEventListener("click", () => {
@@ -1039,6 +1079,10 @@
           renderReport();
           byId("reportDialog").showModal();
         });
+        byId("closeDelete").addEventListener("click", () => byId("deleteDialog").close());
+        byId("keepExpense").addEventListener("click", () => byId("deleteDialog").close());
+        byId("confirmDelete").addEventListener("click", confirmDeleteExpense);
+        byId("deleteDialog").addEventListener("close", () => { pendingDeleteId = null; });
         byId("closeReport").addEventListener("click", () => byId("reportDialog").close());
         byId("downloadReport").addEventListener("click", () => downloadFile(`spending-report-${monthPicker.value}.csv`, reportCsv(), "text/csv;charset=utf-8"));
         byId("printReport").addEventListener("click", () => window.print());
