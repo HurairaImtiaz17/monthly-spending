@@ -503,8 +503,8 @@
         if (localOnly.length && window.confirm(`Found ${localOnly.length} expenses saved only on this device. Merge them into ${user.email || "your cloud account"}? Choose Cancel to download a local backup without uploading.`)) {
           expenses = [...expenses, ...localOnly];
         } else if (localOnly.length) {
-          const localBackup = { format: "monthly-spending-backup", version: 1, exportedAt: new Date().toISOString(), expenses: localOnly, rate: state.rate };
-          downloadFile(`monthly-spending-unmerged-${localDateString()}.json`, JSON.stringify(localBackup, null, 2), "application/json");
+          localStorage.setItem(`${STORAGE_KEY}:unmerged:${user.id}`, JSON.stringify({ expenses: localOnly, rate: state.rate }));
+          showToast("Local-only entries are kept on this device. Use Backup whenever you want to export them.");
         }
         const localRate = isDifferentAccount ? null : state.rate;
         const remoteRate = settings && Number(settings.rate) > 0 ? {
@@ -855,7 +855,18 @@
       }
 
       function backup() {
-        const data = { format: "monthly-spending-backup", version: 1, exportedAt: new Date().toISOString(), expenses: state.expenses, rate: state.rate };
+        const owner = cloudUser?.id || localStorage.getItem(CLOUD_OWNER_KEY);
+        let unmergedExpenses = [];
+        if (owner) {
+          try {
+            const localOnly = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:unmerged:${owner}`) || "{}");
+            unmergedExpenses = Array.isArray(localOnly.expenses) ? localOnly.expenses.filter(isExpense) : [];
+          } catch (error) {
+            unmergedExpenses = [];
+          }
+        }
+        const expenses = [...new Map([...state.expenses, ...unmergedExpenses].map((item) => [item.id, item])).values()];
+        const data = { format: "monthly-spending-backup", version: 1, exportedAt: new Date().toISOString(), expenses, rate: state.rate };
         downloadFile(`monthly-spending-backup-${localDateString()}.json`, JSON.stringify(data, null, 2), "application/json");
         showToast("Backup downloaded.");
       }
