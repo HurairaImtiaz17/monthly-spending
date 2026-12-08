@@ -183,6 +183,14 @@
     .button-delete { border-color: var(--red); color: white; background: var(--red); }
     .button-delete:hover { border-color: #963b2e; color: white; background: #963b2e; }
     .delete-footnote { align-self: center; color: var(--muted); font-size: 11px; }
+    .merge-summary { display: flex; align-items: center; gap: 14px; padding: 16px; border: 1px solid var(--line); border-radius: 6px; background: #f5f7f1; }
+    .merge-emblem { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--green); background: var(--green-soft); }
+    .merge-emblem svg { width: 20px; height: 20px; }
+    .merge-copy { min-width: 0; }
+    .merge-copy strong { display: block; font-size: 14px; }
+    .merge-copy span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .merge-note { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .merge-footnote { align-self: center; color: var(--muted); font-size: 11px; }
     .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
     @media (max-width: 760px) {
       .shell { padding: 21px 18px 36px; }
@@ -232,6 +240,9 @@
       .delete-emblem { width: 36px; height: 36px; }
       .delete-amount { align-self: center; font-size: 12px; }
       .delete-footnote { display: none; }
+      .merge-summary { gap: 10px; padding: 12px; }
+      .merge-emblem { width: 36px; height: 36px; }
+      .merge-footnote { display: none; }
     }
     @media print {
       body { min-width: 0; background: white; }
@@ -332,6 +343,15 @@
     <div class="dialog-foot"><span class="eyebrow">Personal account only</span><div class="dialog-actions"><button class="button" id="saveCloudConfig" type="button">Save connection</button></div></div>
   </dialog>
 
+  <dialog id="mergeDialog" aria-labelledby="mergeTitle" aria-describedby="mergeNote">
+    <div class="dialog-head"><div><h2 id="mergeTitle">Local entries found</h2><p id="mergeSubtitle"></p></div><button class="icon-button" id="closeMerge" type="button" aria-label="Cancel"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button></div>
+    <div class="dialog-body">
+      <div class="merge-summary"><span class="merge-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M7 7h11l-3-3M17 17H6l3 3M18 7l2 2-2 2M6 17l-2-2 2-2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div class="merge-copy"><strong id="mergeCount"></strong><span id="mergeAccount"></span></div></div>
+      <p class="merge-note" id="mergeNote"></p>
+    </div>
+    <div class="dialog-foot"><span class="merge-footnote">You can choose later by restoring a backup.</span><div class="dialog-actions"><button class="button" id="keepLocalEntries" type="button">Cancel</button><button class="button button-primary" id="mergeLocalEntries" type="button">Merge</button></div></div>
+  </dialog>
+
   <dialog id="reportDialog" aria-labelledby="reportTitle">
     <div class="dialog-head"><div><h2 id="reportTitle">Monthly report</h2><p id="reportSubtitle"></p></div><button class="icon-button" id="closeReport" type="button" aria-label="Close report"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button></div>
     <div class="dialog-body" id="reportContent"></div>
@@ -374,6 +394,7 @@
       let lastCloudSettings = null;
       let editId = null;
       let pendingDeleteId = null;
+      let pendingMergeResolve = null;
       let toastTimer;
 
       function currentMonthString(date = new Date()) {
@@ -498,6 +519,25 @@
         });
       }
 
+      function askToMergeLocalExpenses(count, email) {
+        byId("mergeSubtitle").textContent = "Review the sync choice below.";
+        byId("mergeCount").textContent = `${count} local ${count === 1 ? "entry" : "entries"}`;
+        byId("mergeAccount").textContent = `Cloud account: ${email || "your account"}`;
+        byId("mergeNote").textContent = `Found ${count} expenses saved only on this device. Merge them into ${email || "your cloud account"}? Choose Cancel to download a local backup without uploading.`;
+        byId("mergeDialog").showModal();
+        return new Promise((resolve) => {
+          pendingMergeResolve = resolve;
+        });
+      }
+
+      function resolveMergeChoice(merge) {
+        if (!pendingMergeResolve) return;
+        const resolve = pendingMergeResolve;
+        pendingMergeResolve = null;
+        byId("mergeDialog").close();
+        resolve(merge);
+      }
+
       async function loadCloudAccount(user) {
         const previousOwner = localStorage.getItem(CLOUD_OWNER_KEY);
         const isDifferentAccount = previousOwner && previousOwner !== user.id;
@@ -524,7 +564,8 @@
         let expenses = [...remoteExpenses];
         const remoteIds = new Set(expenses.map((item) => item.id));
         const localOnly = localExpenses.filter((item) => !remoteIds.has(item.id));
-        if (localOnly.length && window.confirm(`Found ${localOnly.length} expenses saved only on this device. Merge them into ${user.email || "your cloud account"}? Choose Cancel to download a local backup without uploading.`)) {
+        const shouldMergeLocal = localOnly.length ? await askToMergeLocalExpenses(localOnly.length, user.email) : false;
+        if (shouldMergeLocal) {
           expenses = [...expenses, ...localOnly];
         } else if (localOnly.length) {
           localStorage.setItem(`${STORAGE_KEY}:unmerged:${user.id}`, JSON.stringify({ expenses: localOnly, rate: state.rate }));
@@ -1078,6 +1119,13 @@
         byId("reportButton").addEventListener("click", () => {
           renderReport();
           byId("reportDialog").showModal();
+        });
+        byId("closeMerge").addEventListener("click", () => resolveMergeChoice(false));
+        byId("keepLocalEntries").addEventListener("click", () => resolveMergeChoice(false));
+        byId("mergeLocalEntries").addEventListener("click", () => resolveMergeChoice(true));
+        byId("mergeDialog").addEventListener("cancel", (event) => {
+          event.preventDefault();
+          resolveMergeChoice(false);
         });
         byId("closeDelete").addEventListener("click", () => byId("deleteDialog").close());
         byId("keepExpense").addEventListener("click", () => byId("deleteDialog").close());
