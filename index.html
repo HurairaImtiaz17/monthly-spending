@@ -345,6 +345,7 @@
       let state = loadState();
       let cloudClient = null;
       let cloudUser = null;
+      let cloudChannel = null;
       let cloudWriteQueue = Promise.resolve();
       let lastCloudExpenses = new Map();
       let lastCloudSettings = null;
@@ -527,6 +528,85 @@
         byId("cloudStatusText").textContent = `Signed in as ${user.email || "your account"}. Entries sync between devices.`;
         byId("cloudSignOut").hidden = false;
         renderCloudButton();
+        subscribeCloudUpdates(user);
+      }
+
+      async function refreshCloudAccount() {
+        if (!cloudClient || !cloudUser || document.visibilityState !== "visible") return;
+        const user = cloudUser;
+        try {
+          await cloudWriteQueue;
+          const [{ data: remoteRows, error: expensesError }, { data: settings, error: settingsError }] = await Promise.all([
+            cloudClient.from("expenses").select("id,user_id,expense_date,amount,category,note,created_at").eq("user_id", user.id),
+            cloudClient.from("spending_settings").select("rate,rate_source,rate_updated_at,rate_date").eq("user_id", user.id).maybeSingle()
+          ]);
+          if (expensesError) throw expensesError;
+          if (settingsError) throw settingsError;
+          const remoteExpenses = (remoteRows || []).map((row) => ({
+            id: row.id,
+            date: row.expense_date,
+            amount: Number(row.amount),
+            category: row.category,
+            note: row.note || "",
+            createdAt: Date.parse(row.created_at) || Date.now()
+          })).filter(isExpense);
+          const remoteMap = new Map(remoteExpenses.map((item) => [item.id, item]));
+          const pendingLocal = [];
+          for (const item of state.expenses) {
+            const previous = lastCloudExpenses.get(item.id);
+            const remote = remoteMap.get(item.id);
+            if (!previous && !remote) {
+              pendingLocal.push(item);
+            } else if (previous && remote && JSON.stringify(cloudExpenseRow(item, user.id)) !== JSON.stringify(cloudExpenseRow(previous, user.id)) && JSON.stringify(cloudExpenseRow(remote, user.id)) === JSON.stringify(cloudExpenseRow(previous, user.id))) {
+              pendingLocal.push(item);
+            }
+          }
+          const currentSettings = {
+            user_id: user.id,
+            rate: state.rate?.value ?? null,
+            rate_source: state.rate?.source ?? null,
+            rate_updated_at: state.rate?.updatedAt ?? null,
+            rate_date: state.rate?.rateDate ?? null
+          };
+          const remoteSettings = {
+            user_id: user.id,
+            rate: settings && settings.rate != null ? Number(settings.rate) : null,
+            rate_source: settings?.rate_source ?? null,
+            rate_updated_at: settings?.rate_updated_at ?? null,
+            rate_date: settings?.rate_date ?? null
+          };
+          const hasPendingSettings = JSON.stringify(currentSettings) !== lastCloudSettings && JSON.stringify(remoteSettings) === lastCloudSettings;
+          const remoteRate = settings && Number(settings.rate) > 0 ? {
+            value: Number(settings.rate),
+            source: settings.rate_source || "automatic",
+            updatedAt: settings.rate_updated_at || null,
+            rateDate: settings.rate_date || null
+          } : null;
+          lastCloudExpenses = remoteMap;
+          lastCloudSettings = JSON.stringify(remoteSettings);
+          state = {
+            expenses: [...remoteExpenses, ...pendingLocal],
+            rate: hasPendingSettings ? state.rate : remoteRate
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          render();
+          scheduleCloudSync();
+        } catch (error) {
+          console.error("Cloud refresh failed:", error);
+        }
+      }
+
+      function subscribeCloudUpdates(user) {
+        if (cloudChannel) cloudClient.removeChannel(cloudChannel);
+        cloudChannel = cloudClient
+          .channel(`monthly-spending-${user.id}`)
+          .on("postgres_changes", { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` }, refreshCloudAccount)
+          .on("postgres_changes", { event: "*", schema: "public", table: "spending_settings", filter: `user_id=eq.${user.id}` }, refreshCloudAccount)
+          .subscribe((status) => {
+            if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+              byId("cloudStatusText").textContent = "Cloud is connected. Live updates are unavailable; reload to fetch changes.";
+            }
+          });
       }
 
       async function restoreCloudSession() {
@@ -558,7 +638,11 @@
           const parsedUrl = new URL(url);
           if (parsedUrl.protocol !== "https:" || !anonKey) throw new Error("Enter a valid HTTPS project URL and publishable/anon key.");
           if (!window.supabase?.createClient) throw new Error("Supabase client did not load. Check your internet connection and reload.");
-          if (cloudClient && cloudUser) await cloudClient.auth.signOut();
+          if (cloudClient && cloudUser) {
+            if (cloudChannel) await cloudClient.removeChannel(cloudChannel);
+            cloudChannel = null;
+            await cloudClient.auth.signOut();
+          }
           cloudUser = null;
           localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify({ url, anonKey }));
           createCloudClient();
@@ -905,6 +989,10 @@
           showToast("Manual exchange rate saved.");
         });
         byId("refreshRate").addEventListener("click", refreshRate);
+        window.addEventListener("focus", refreshCloudAccount);
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") refreshCloudAccount();
+        });
         byId("cloudButton").addEventListener("click", () => {
           const config = savedCloudConfig();
           byId("supabaseUrl").value = config?.url || "";
@@ -925,6 +1013,8 @@
             setCloudMessage(error.message || "Could not sign out.", true);
             return;
           }
+          if (cloudChannel) await cloudClient.removeChannel(cloudChannel);
+          cloudChannel = null;
           cloudUser = null;
           renderCloudButton();
           byId("cloudSignOut").hidden = true;
